@@ -1,0 +1,425 @@
+{
+  "name": "Lead Takip - Google Sheets CRM",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-webhook",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Lead Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "lead-webhook-001"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Lead verisini doğrula ve normalize et\nconst body = $input.first().json.body || $input.first().json;\n\nconst requiredFields = ['name', 'email'];\nfor (const field of requiredFields) {\n  if (!body[field]) {\n    throw new Error(`Zorunlu alan eksik: ${field}`);\n  }\n}\n\n// Email formatını doğrula\nconst emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\nif (!emailRegex.test(body.email)) {\n  throw new Error('Geçersiz email formatı');\n}\n\n// Lead verisini normalize et\nconst now = new Date();\nconst lead = {\n  id: `LEAD-${Date.now()}`,\n  name: (body.name || '').trim(),\n  email: (body.email || '').toLowerCase().trim(),\n  phone: (body.phone || '').trim(),\n  company: (body.company || '').trim(),\n  source: (body.source || 'Web Formu').trim(),\n  status: 'Yeni',\n  priority: body.priority || 'Orta',\n  notes: (body.notes || '').trim(),\n  assignedTo: (body.assignedTo || 'Atanmadı').trim(),\n  createdAt: now.toISOString(),\n  updatedAt: now.toISOString(),\n  followUpDate: body.followUpDate || '',\n  dealValue: body.dealValue || 0,\n  tags: Array.isArray(body.tags) ? body.tags.join(', ') : (body.tags || ''),\n};\n\nreturn [{ json: lead }];"
+      },
+      "id": "validate-normalize",
+      "name": "Doğrula & Normalize Et",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ID": "={{ $json.id }}",
+            "Ad Soyad": "={{ $json.name }}",
+            "Email": "={{ $json.email }}",
+            "Telefon": "={{ $json.phone }}",
+            "Şirket": "={{ $json.company }}",
+            "Kaynak": "={{ $json.source }}",
+            "Durum": "={{ $json.status }}",
+            "Öncelik": "={{ $json.priority }}",
+            "Notlar": "={{ $json.notes }}",
+            "Atanan Kişi": "={{ $json.assignedTo }}",
+            "Oluşturulma Tarihi": "={{ $json.createdAt }}",
+            "Güncelleme Tarihi": "={{ $json.updatedAt }}",
+            "Takip Tarihi": "={{ $json.followUpDate }}",
+            "Anlaşma Değeri (₺)": "={{ $json.dealValue }}",
+            "Etiketler": "={{ $json.tags }}"
+          }
+        },
+        "options": {
+          "handlingExistingData": "appendNewData"
+        }
+      },
+      "id": "google-sheets-write",
+      "name": "Google Sheets - Lead Kaydet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [680, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-cred",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Öncelik ve kaynağa göre bildirim mesajı oluştur\nconst lead = $input.first().json;\n\nconst priorityEmoji = {\n  'Yüksek': '🔴',\n  'Orta': '🟡',\n  'Düşük': '🟢'\n};\n\nconst emoji = priorityEmoji[lead.priority] || '⚪';\n\nconst message = {\n  subject: `${emoji} Yeni Lead: ${lead.name} - ${lead.company || 'Bireysel'}`,\n  body: `\n🎯 YENİ LEAD GELDİ!\n\n👤 Ad Soyad: ${lead.name}\n📧 Email: ${lead.email}\n📞 Telefon: ${lead.phone || 'Belirtilmedi'}\n🏢 Şirket: ${lead.company || 'Belirtilmedi'}\n📌 Kaynak: ${lead.source}\n${emoji} Öncelik: ${lead.priority}\n💰 Anlaşma Değeri: ${lead.dealValue ? '₺' + lead.dealValue : 'Belirtilmedi'}\n👥 Atanan: ${lead.assignedTo}\n📅 Oluşturulma: ${new Date(lead.createdAt).toLocaleString('tr-TR')}\n\n📝 Notlar: ${lead.notes || 'Yok'}\n🏷️ Etiketler: ${lead.tags || 'Yok'}\n\n🔗 Lead ID: ${lead.id}\n  `.trim(),\n  leadId: lead.id,\n  priority: lead.priority,\n  assignedTo: lead.assignedTo\n};\n\nreturn [{ json: { ...lead, notification: message } }];"
+      },
+      "id": "prepare-notification",
+      "name": "Bildirim Hazırla",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "high-priority-check",
+              "leftValue": "={{ $json.priority }}",
+              "rightValue": "Yüksek",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "priority-check",
+      "name": "Yüksek Öncelik mi?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.SLACK_CHANNEL_HIGH_PRIORITY }}",
+        "text": "={{ $json.notification.body }}",
+        "otherOptions": {
+          "mrkdwn": true
+        }
+      },
+      "id": "slack-high-priority",
+      "name": "Slack - Acil Bildirim",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1340, 180],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-cred",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.SLACK_CHANNEL_LEADS }}",
+        "text": "={{ $json.notification.body }}",
+        "otherOptions": {}
+      },
+      "id": "slack-normal",
+      "name": "Slack - Normal Bildirim",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1340, 420],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-cred",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.FROM_EMAIL }}",
+        "toEmail": "={{ $json.email }}",
+        "subject": "Başvurunuzu Aldık - {{ $json.name }}",
+        "emailType": "html",
+        "message": "<!DOCTYPE html>\n<html lang=\"tr\">\n<head><meta charset=\"UTF-8\"><style>\nbody { font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; color: #333; }\n.header { background: #2563eb; color: white; padding: 20px; border-radius: 8px 8px 0 0; text-align: center; }\n.content { background: #f8fafc; padding: 30px; border: 1px solid #e2e8f0; }\n.footer { background: #1e293b; color: #94a3b8; padding: 15px; text-align: center; border-radius: 0 0 8px 8px; font-size: 12px; }\n.btn { display: inline-block; background: #2563eb; color: white; padding: 12px 24px; border-radius: 6px; text-decoration: none; margin-top: 20px; }\n</style></head>\n<body>\n<div class=\"header\"><h1>✅ Başvurunuz Alındı!</h1></div>\n<div class=\"content\">\n<p>Merhaba <strong>{{ $json.name }}</strong>,</p>\n<p>Başvurunuzu aldık ve en kısa sürede sizinle iletişime geçeceğiz.</p>\n<table style=\"width:100%; border-collapse: collapse; margin: 20px 0;\">\n<tr><td style=\"padding:8px; border-bottom:1px solid #e2e8f0;\"><strong>Referans No:</strong></td><td style=\"padding:8px; border-bottom:1px solid #e2e8f0;\">{{ $json.id }}</td></tr>\n<tr><td style=\"padding:8px; border-bottom:1px solid #e2e8f0;\"><strong>Kaynak:</strong></td><td style=\"padding:8px; border-bottom:1px solid #e2e8f0;\">{{ $json.source }}</td></tr>\n<tr><td style=\"padding:8px;\"><strong>Tarih:</strong></td><td style=\"padding:8px;\">{{ new Date($json.createdAt).toLocaleString('tr-TR') }}</td></tr>\n</table>\n<p>Sorularınız için bize ulaşabilirsiniz.</p>\n</div>\n<div class=\"footer\">Bu email otomatik olarak gönderilmiştir.</div>\n</body></html>",
+        "options": {}
+      },
+      "id": "send-confirmation-email",
+      "name": "Onay Emaili Gönder",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1560, 300],
+      "credentials": {
+        "smtp": {
+          "id": "smtp-cred",
+          "name": "SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, leadId: $json.id, message: 'Lead başarıyla kaydedildi', timestamp: $json.createdAt }) }}",
+        "options": {
+          "responseCode": 201
+        }
+      },
+      "id": "webhook-response",
+      "name": "Webhook Yanıtı",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "daily-trigger",
+      "name": "Günlük Rapor Tetikleyici",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 600]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "read-all-leads",
+      "name": "Tüm Leadleri Oku",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [460, 600],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-cred",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Günlük CRM raporu oluştur\nconst leads = $input.all().map(item => item.json);\nconst today = new Date();\nconst todayStr = today.toISOString().split('T')[0];\n\n// İstatistikleri hesapla\nconst stats = {\n  total: leads.length,\n  byStatus: {},\n  byPriority: {},\n  bySource: {},\n  newToday: 0,\n  followUpToday: 0,\n  totalDealValue: 0,\n};\n\nfor (const lead of leads) {\n  // Durum dağılımı\n  stats.byStatus[lead['Durum']] = (stats.byStatus[lead['Durum']] || 0) + 1;\n  \n  // Öncelik dağılımı\n  stats.byPriority[lead['Öncelik']] = (stats.byPriority[lead['Öncelik']] || 0) + 1;\n  \n  // Kaynak dağılımı\n  stats.bySource[lead['Kaynak']] = (stats.bySource[lead['Kaynak']] || 0) + 1;\n  \n  // Bugün oluşturulanlar\n  if (lead['Oluşturulma Tarihi'] && lead['Oluşturulma Tarihi'].startsWith(todayStr)) {\n    stats.newToday++;\n  }\n  \n  // Bugün takip edilecekler\n  if (lead['Takip Tarihi'] && lead['Takip Tarihi'].startsWith(todayStr)) {\n    stats.followUpToday++;\n  }\n  \n  // Toplam anlaşma değeri\n  const val = parseFloat(lead['Anlaşma Değeri (₺)']) || 0;\n  stats.totalDealValue += val;\n}\n\n// Rapor metni\nconst statusLines = Object.entries(stats.byStatus)\n  .map(([k, v]) => `  • ${k}: ${v}`).join('\\n');\nconst priorityLines = Object.entries(stats.byPriority)\n  .map(([k, v]) => `  • ${k}: ${v}`).join('\\n');\nconst sourceLines = Object.entries(stats.bySource)\n  .map(([k, v]) => `  • ${k}: ${v}`).join('\\n');\n\nconst report = `\n📊 GÜNLÜK CRM RAPORU - ${today.toLocaleDateString('tr-TR')}\n${'='.repeat(40)}\n\n📈 GENEL ÖZET\n  • Toplam Lead: ${stats.total}\n  • Bugün Yeni: ${stats.newToday}\n  • Bugün Takip: ${stats.followUpToday}\n  • Toplam Potansiyel: ₺${stats.totalDealValue.toLocaleString('tr-TR')}\n\n📋 DURUM DAĞILIMI\n${statusLines}\n\n🎯 ÖNCELİK DAĞILIMI\n${priorityLines}\n\n🔍 KAYNAK DAĞILIMI\n${sourceLines}\n`.trim();\n\nreturn [{ json: { report, stats, date: todayStr } }];"
+      },
+      "id": "generate-report",
+      "name": "Günlük Rapor Oluştur",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 600]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.SLACK_CHANNEL_REPORTS }}",
+        "text": "={{ $json.report }}",
+        "otherOptions": {}
+      },
+      "id": "slack-daily-report",
+      "name": "Slack - Günlük Rapor",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [900, 600],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-cred",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "PATCH",
+        "path": "lead-update",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "update-webhook",
+      "name": "Lead Güncelleme Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 900],
+      "webhookId": "lead-update-001"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\n\nif (!body.id) {\n  throw new Error('Lead ID zorunludur');\n}\n\nconst allowedStatuses = ['Yeni', 'İletişime Geçildi', 'Nitelikli', 'Teklif Verildi', 'Müzakere', 'Kazanıldı', 'Kaybedildi', 'Beklemede'];\nif (body.status && !allowedStatuses.includes(body.status)) {\n  throw new Error(`Geçersiz durum. İzin verilenler: ${allowedStatuses.join(', ')}`);\n}\n\nreturn [{ json: {\n  id: body.id,\n  status: body.status,\n  notes: body.notes,\n  assignedTo: body.assignedTo,\n  followUpDate: body.followUpDate,\n  dealValue: body.dealValue,\n  updatedAt: new Date().toISOString()\n}}];"
+      },
+      "id": "validate-update",
+      "name": "Güncelleme Doğrula",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 900]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ID": "={{ $json.id }}",
+            "Durum": "={{ $json.status }}",
+            "Notlar": "={{ $json.notes }}",
+            "Atanan Kişi": "={{ $json.assignedTo }}",
+            "Takip Tarihi": "={{ $json.followUpDate }}",
+            "Anlaşma Değeri (₺)": "={{ $json.dealValue }}",
+            "Güncelleme Tarihi": "={{ $json.updatedAt }}"
+          }
+        },
+        "options": {
+          "handlingExistingData": "updateExistingData"
+        }
+      },
+      "id": "google-sheets-update",
+      "name": "Google Sheets - Lead Güncelle",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [680, 900],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-cred",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, leadId: $json.id, message: 'Lead güncellendi', updatedAt: $json.updatedAt }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "update-response",
+      "name": "Güncelleme Yanıtı",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [900, 900]
+    }
+  ],
+  "connections": {
+    "Lead Webhook": {
+      "main": [
+        [{ "node": "Doğrula & Normalize Et", "type": "main", "index": 0 }]
+      ]
+    },
+    "Doğrula & Normalize Et": {
+      "main": [
+        [{ "node": "Google Sheets - Lead Kaydet", "type": "main", "index": 0 }]
+      ]
+    },
+    "Google Sheets - Lead Kaydet": {
+      "main": [
+        [{ "node": "Bildirim Hazırla", "type": "main", "index": 0 }]
+      ]
+    },
+    "Bildirim Hazırla": {
+      "main": [
+        [{ "node": "Yüksek Öncelik mi?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Yüksek Öncelik mi?": {
+      "main": [
+        [{ "node": "Slack - Acil Bildirim", "type": "main", "index": 0 }],
+        [{ "node": "Slack - Normal Bildirim", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack - Acil Bildirim": {
+      "main": [
+        [{ "node": "Onay Emaili Gönder", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack - Normal Bildirim": {
+      "main": [
+        [{ "node": "Onay Emaili Gönder", "type": "main", "index": 0 }]
+      ]
+    },
+    "Onay Emaili Gönder": {
+      "main": [
+        [{ "node": "Webhook Yanıtı", "type": "main", "index": 0 }]
+      ]
+    },
+    "Günlük Rapor Tetikleyici": {
+      "main": [
+        [{ "node": "Tüm Leadleri Oku", "type": "main", "index": 0 }]
+      ]
+    },
+    "Tüm Leadleri Oku": {
+      "main": [
+        [{ "node": "Günlük Rapor Oluştur", "type": "main", "index": 0 }]
+      ]
+    },
+    "Günlük Rapor Oluştur": {
+      "main": [
+        [{ "node": "Slack - Günlük Rapor", "type": "main", "index": 0 }]
+      ]
+    },
+    "Lead Güncelleme Webhook": {
+      "main": [
+        [{ "node": "Güncelleme Doğrula", "type": "main", "index": 0 }]
+      ]
+    },
+    "Güncelleme Doğrula": {
+      "main": [
+        [{ "node": "Google Sheets - Lead Güncelle", "type": "main", "index": 0 }]
+      ]
+    },
+    "Google Sheets - Lead Güncelle": {
+      "main": [
+        [{ "node": "Güncelleme Yanıtı", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": ["crm", "lead-tracking", "google-sheets"],
+  "triggerCount": 3,
+  "updatedAt": "2026-05-22T00:00:00.000Z",
+  "versionId": "1"
+}
